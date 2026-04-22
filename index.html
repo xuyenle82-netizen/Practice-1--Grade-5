@@ -1,0 +1,466 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { 
+  Trophy, 
+  Map as MapIcon, 
+  Volume2, 
+  CheckCircle2, 
+  XCircle, 
+  ChevronRight, 
+  Play, 
+  Star,
+  Compass,
+  Anchor,
+  BookOpen,
+  ArrowRight,
+  Printer,
+  RotateCcw
+} from 'lucide-react';
+
+// --- Helper: PCM to WAV conversion ---
+function pcmToWav(pcmData, sampleRate) {
+  const buffer = new ArrayBuffer(44 + pcmData.length * 2);
+  const view = new DataView(buffer);
+  const writeString = (offset, string) => {
+    for (let i = 0; i < string.length; i++) {
+      view.setUint8(offset + i, string.charCodeAt(i));
+    }
+  };
+  writeString(0, 'RIFF');
+  view.setUint32(4, 32 + pcmData.length * 2, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeString(36, 'data');
+  view.setUint32(40, pcmData.length * 2, true);
+  for (let i = 0; i < pcmData.length; i++) {
+    view.setInt16(44 + i * 2, pcmData[i], true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+const App = () => {
+  const [gameState, setGameState] = useState('start'); // start, playing, result, certificate
+  const [userInfo, setUserInfo] = useState({ name: '', class: '' });
+  const [currentStage, setCurrentStage] = useState(1);
+  const [score, setScore] = useState(0);
+  const [stageAnswers, setStageAnswers] = useState({});
+  const [showFeedback, setShowFeedback] = useState(null); 
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [orderedSentences, setOrderedSentences] = useState({}); // Stores user selections for stage 7
+
+  const apiKey = "";
+
+  const speak = async (text) => {
+    if (isSpeaking) return;
+    setIsSpeaking(true);
+    try {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `Say clearly: ${text}` }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } }
+            }
+          }
+        })
+      });
+
+      const result = await response.json();
+      const audioData = result.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      const mimeType = result.candidates?.[0]?.content?.parts?.[0]?.inlineData?.mimeType;
+
+      if (audioData) {
+        const sampleRate = parseInt(mimeType.split('rate=')[1]) || 24000;
+        const binaryString = atob(audioData);
+        const pcmData = new Int16Array(binaryString.length / 2);
+        for (let i = 0; i < pcmData.length; i++) {
+          pcmData[i] = (binaryString.charCodeAt(i * 2 + 1) << 8) | binaryString.charCodeAt(i * 2);
+        }
+        const wavBlob = pcmToWav(pcmData, sampleRate);
+        const url = URL.createObjectURL(wavBlob);
+        const audio = new Audio(url);
+        audio.onended = () => setIsSpeaking(false);
+        audio.play();
+      }
+    } catch (error) {
+      console.error("TTS Error:", error);
+      setIsSpeaking(false);
+    }
+  };
+
+  const stages = [
+    {
+      id: 1,
+      title: "Chặng 1: Nghe và Đánh số",
+      type: "numbering",
+      audioScript: "1. She goes to the cinema on Fridays. 2. He has a new helmet for the race. 3. They live in a beautiful tree house. 4. There is a deep cave in the mountain.",
+      items: [
+        { id: 'a', icon: '🎬', label: 'Cinema', correct: 1 },
+        { id: 'b', icon: '🪖', label: 'Helmet', correct: 2 },
+        { id: 'c', icon: '🏠', label: 'Tree house', correct: 3 },
+        { id: 'd', icon: '⛰️', label: 'Cave', correct: 4 }
+      ]
+    },
+    {
+      id: 2,
+      title: "Chặng 2: Nghe và Tick",
+      type: "tick",
+      questions: [
+        { id: 1, text: "Listen: Which sport do you like? - I like swimming.", options: [{ label: "Swimming", icon: "🏊" }, { label: "Football", icon: "⚽" }], correct: 0, explanation: "Bạn ấy nói thích bơi lội (swimming)." },
+        { id: 2, text: "Listen: What's the weather like? - It's going to be stormy.", options: [{ label: "Stormy", icon: "⛈️" }, { label: "Sunny", icon: "☀️" }], correct: 0, explanation: "Dự báo thời tiết sẽ có bão (stormy)." },
+        { id: 3, text: "Listen: Where is the cat? - It's on the balcony.", options: [{ label: "Basement", icon: "📉" }, { label: "Balcony", icon: "🏢" }], correct: 1, explanation: "Con mèo đang ở ngoài ban công (balcony)." },
+        { id: 4, text: "Listen: What did he do? - He watched a cartoon.", options: [{ label: "Cartoon", icon: "🦊" }, { label: "Music", icon: "🎵" }], correct: 0, explanation: "Anh ấy đã xem hoạt hình (cartoon)." }
+      ]
+    },
+    {
+      id: 3,
+      title: "Chặng 3: Chọn từ khác loại",
+      type: "odd_one_out",
+      questions: [
+        { id: 1, options: ["Apartment", "Building", "Tree house", "Towel"], correct: 3, explanation: "Towel (khăn tắm) không phải là loại nhà ở." },
+        { id: 2, options: ["Director", "Comedy", "Action", "Fantasy"], correct: 0, explanation: "Director (đạo diễn) là nghề nghiệp, các từ còn lại là thể loại phim." },
+        { id: 3, options: ["Storm", "Tornado", "Rain", "Rainforest"], correct: 3, explanation: "Rainforest (rừng nhiệt đới) là địa điểm, các từ còn lại là hiện tượng thời tiết." },
+        { id: 4, options: ["Ice-dancer", "Villager", "Insect", "Inventor"], correct: 2, explanation: "Insect (côn trùng) là động vật, các từ còn lại chỉ người." }
+      ]
+    },
+    {
+      id: 4,
+      title: "Chặng 4: Phát âm khác biệt",
+      type: "pronunciation",
+      questions: [
+        { id: 1, word: "oo", options: ["Food", "Moon", "Foot", "Soon"], correct: 2, explanation: "Foot phát âm là /ʊ/ ngắn, các từ còn lại là /uː/ dài." },
+        { id: 2, word: "ea", options: ["Meat", "Beach", "Bread", "Tea"], correct: 2, explanation: "Bread phát âm là /e/, các từ còn lại là /iː/." },
+        { id: 3, word: "ed", options: ["Visited", "Looked", "Wanted", "Needed"], correct: 1, explanation: "Looked phát âm đuôi /t/, các từ còn lại phát âm là /ɪd/." },
+        { id: 4, word: "i", options: ["Mind", "Flight", "Village", "Child"], correct: 2, explanation: "Village phát âm là /ɪ/, các từ còn lại là /aɪ/." }
+      ]
+    },
+    {
+      id: 5,
+      title: "Chặng 5: Chọn đáp án đúng",
+      type: "mcq",
+      questions: [
+        { id: 1, text: "We ____ go to the cinema tomorrow.", options: ["have got", "has got", "will", "was"], correct: 2, explanation: "Dùng 'will' cho hành động sẽ xảy ra trong tương lai (tomorrow)." },
+        { id: 2, text: "Elephants are ____ than ants.", options: ["smaller", "shorter", "smarter", "bigger"], correct: 3, explanation: "Voi thì to lớn (bigger) hơn kiến." },
+        { id: 3, text: "This place is ____ clean.", options: ["really", "willing", "real", "will"], correct: 0, explanation: "Dùng trạng từ 'really' để nhấn mạnh tính từ 'clean'." },
+        { id: 4, text: "When I ____ a child, I loved playing basketball.", options: ["Whose", "When", "How", "Why"], correct: 1, explanation: "Dùng 'When' để chỉ mốc thời gian trong quá khứ." },
+        { id: 5, text: "I like Tom's house ____ it's got a great view.", options: ["because", "so", "but", "and"], correct: 0, explanation: "Dùng 'because' để chỉ nguyên nhân." },
+        { id: 6, text: "We ____ swim here. The water isn't clean.", options: ["would", "should", "can", "mustn't"], correct: 3, explanation: "Nước bẩn thì chúng ta không được phép (mustn't) bơi." },
+        { id: 7, text: "He is ____ a cake at the moment.", options: ["cuts", "cut", "cutting", "cuted"], correct: 2, explanation: "Thì hiện tại tiếp diễn (at the moment): be + V-ing." },
+        { id: 8, text: "Children ____ watch too much TV.", options: ["should", "shouldn't", "must", "will"], correct: 1, explanation: "Trẻ em không nên (shouldn't) xem TV quá nhiều." }
+      ]
+    },
+    {
+      id: 6,
+      title: "Chặng 6: Đọc hiểu",
+      type: "reading",
+      passage: "Last summer, my family went to a big rainforest. We stayed in a beautiful camp. During the day, we went hiking and saw many colorful insects and friendly monkeys. On the next day, we used GPS to find a hidden lake. We swam in the cool water. It was amazing! I loved the trip because we explored nature together. I also learned how to protect the environment. It was the best holiday ever.",
+      tasks: [
+        { id: 1, text: "They went to the rainforest last summer.", type: "tf", options: ["True", "False"], correct: 0, explanation: "Đúng, câu đầu tiên nói họ đi rừng nhiệt đới." },
+        { id: 2, text: "They saw some sharks in the rainforest.", type: "tf", options: ["True", "False"], correct: 1, explanation: "Sai, họ thấy côn trùng và khỉ, không phải cá mập." },
+        { id: 3, text: "Why did they use GPS?", type: "qa", correct: "To find a hidden lake", explanation: "Trong bài: 'we used GPS to find a hidden lake'." },
+        { id: 4, text: "Did the writer learn to protect the environment?", type: "qa", correct: "Yes, he did", options: ["Yes", "No"], explanation: "Trong bài: 'I also learned how to protect the environment'." }
+      ]
+    },
+    {
+      id: 7,
+      title: "Chặng 7: Sắp xếp câu",
+      type: "ordering",
+      questions: [
+        { id: 1, words: ["really", "Her", "cat", "is", "smart"], correct: "Her cat is really smart", explanation: "Cấu trúc: S + be + really + adj." },
+        { id: 2, words: ["faster", "Rabbits", "are", "than", "turtles"], correct: "Rabbits are faster than turtles", explanation: "Cấu trúc so sánh hơn: S + be + adj-er + than + O." },
+        { id: 3, words: ["won't", "They", "go", "to", "the", "playground", "next", "Sunday"], correct: "They won't go to the playground next Sunday", explanation: "Cấu trúc phủ định tương lai: S + won't + V." },
+        { id: 4, words: ["am", "I", "going", "to", "learn", "how", "to", "play", "the", "guitar"], correct: "I am going to learn how to play the guitar", explanation: "Cấu trúc be going to: S + be + going to + V." }
+      ]
+    }
+  ];
+
+  const currentStageData = stages.find(s => s.id === currentStage);
+
+  // --- Normalization helper to avoid typo/apostrophe issues ---
+  const normalizeText = (text) => {
+    return text
+      .toLowerCase()
+      .replace(/[’]/g, "'") // Fix curly apostrophe
+      .replace(/[.,!?]/g, "") // Remove punctuation
+      .replace(/\s+/g, " ") // Normalize double spaces
+      .trim();
+  };
+
+  const checkAnswer = (answer, itemIdx) => {
+    let isCorrect = false;
+    let point = 0;
+    let explanation = "";
+
+    if (currentStage <= 5) {
+      isCorrect = answer === currentStageData.questions?.[itemIdx]?.correct || 
+                  (currentStage === 1 && answer === currentStageData.items[itemIdx].correct);
+      point = isCorrect ? 0.25 : 0;
+      explanation = currentStage === 1 ? "Thứ tự nghe: Cinema (1), Helmet (2), Tree House (3), Cave (4)" : currentStageData.questions[itemIdx].explanation;
+    } else {
+      if (currentStage === 6) {
+        if (currentStageData.tasks[itemIdx].type === 'tf') {
+          isCorrect = answer === currentStageData.tasks[itemIdx].correct;
+        } else {
+          const userText = normalizeText(answer);
+          const correctText = normalizeText(currentStageData.tasks[itemIdx].correct);
+          isCorrect = userText.includes(correctText) || (itemIdx === 3 && userText.startsWith('yes'));
+        }
+      } else if (currentStage === 7) {
+        const userText = normalizeText(answer);
+        const correctText = normalizeText(currentStageData.questions[itemIdx].correct);
+        isCorrect = userText === correctText;
+      }
+      point = isCorrect ? 0.5 : 0;
+      explanation = currentStageData.tasks?.[itemIdx]?.explanation || currentStageData.questions[itemIdx].explanation;
+    }
+
+    setScore(prev => prev + point);
+    setShowFeedback({ isCorrect, message: explanation });
+    setTimeout(() => setShowFeedback(null), 3500);
+  };
+
+  const handleStart = () => {
+    if (userInfo.name && userInfo.class) setGameState('playing');
+  };
+
+  const nextStage = () => {
+    if (currentStage < 7) {
+      setCurrentStage(prev => prev + 1);
+      setStageAnswers({});
+      setOrderedSentences({});
+    } else {
+      setGameState('result');
+    }
+  };
+
+  // Helper for Stage 7 to click and build sentences
+  const handleWordClick = (qIdx, word) => {
+    const current = orderedSentences[qIdx] || "";
+    const updated = current === "" ? word : `${current} ${word}`;
+    setOrderedSentences({ ...orderedSentences, [qIdx]: updated });
+  };
+
+  const resetSentence = (qIdx) => {
+    setOrderedSentences({ ...orderedSentences, [qIdx]: "" });
+  };
+
+  if (gameState === 'start') {
+    return (
+      <div className="min-h-screen bg-blue-50 flex flex-col items-center justify-center p-4 font-sans text-blue-900">
+        <div className="bg-white p-8 rounded-3xl shadow-2xl w-full max-w-md border-4 border-blue-200">
+          <div className="flex justify-center mb-6"><div className="bg-blue-600 p-4 rounded-full shadow-lg"><Compass className="text-white w-12 h-12" /></div></div>
+          <h1 className="text-3xl font-bold text-center mb-2 text-blue-700 uppercase">Truy Tìm Kho Báu</h1>
+          <p className="text-center text-blue-500 mb-8 font-medium italic">English Grade 5 Challenge</p>
+          <div className="space-y-4">
+            <div>
+              <label className="block text-sm font-semibold mb-1 text-blue-700">Họ và Tên:</label>
+              <input type="text" className="w-full p-3 border-2 border-blue-100 rounded-xl focus:outline-none focus:border-blue-400" placeholder="Nhập tên..." value={userInfo.name} onChange={(e) => setUserInfo({...userInfo, name: e.target.value})} />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold mb-1 text-blue-700">Lớp:</label>
+              <input type="text" className="w-full p-3 border-2 border-blue-100 rounded-xl focus:outline-none focus:border-blue-400" placeholder="Nhập lớp..." value={userInfo.class} onChange={(e) => setUserInfo({...userInfo, class: e.target.value})} />
+            </div>
+            <button onClick={handleStart} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-xl shadow-lg transition-all transform hover:scale-105 flex items-center justify-center gap-2"><Play fill="white" size={20} /> BẮT ĐẦU</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'playing') {
+    return (
+      <div className="min-h-screen bg-blue-50 p-4 md:p-8 font-sans text-blue-900">
+        <div className="max-w-4xl mx-auto flex flex-col md:flex-row justify-between items-center mb-8 gap-4">
+          <div className="flex items-center gap-3 bg-white px-6 py-3 rounded-2xl shadow-md border border-blue-100">
+            <div className="bg-blue-100 p-2 rounded-lg"><MapIcon className="text-blue-600" /></div>
+            <div><p className="text-xs text-blue-400 font-bold uppercase tracking-wider">Chặng</p><p className="font-bold text-blue-700">{currentStage}/7</p></div>
+          </div>
+          <div className="bg-blue-600 text-white px-6 py-3 rounded-2xl shadow-md flex items-center gap-2">
+            <Star className="fill-yellow-400 text-yellow-400" size={20} />
+            <span className="font-bold text-lg">{score.toFixed(2)}</span><span className="text-blue-200 text-sm">/ 10đ</span>
+          </div>
+        </div>
+
+        <div className="max-w-4xl mx-auto bg-white rounded-3xl shadow-xl overflow-hidden border-2 border-blue-100 relative min-h-[500px]">
+          <div className="bg-blue-600 p-6 text-white flex justify-between items-center">
+            <h2 className="text-xl font-bold">{currentStageData.title}</h2>
+            {(currentStage === 1 || currentStage === 2) && (
+              <button onClick={() => speak(currentStage === 1 ? currentStageData.audioScript : "Listen to the sounds.")} className={`bg-white/20 hover:bg-white/30 p-2 rounded-full transition-colors ${isSpeaking ? 'animate-pulse' : ''}`}><Volume2 /></button>
+            )}
+          </div>
+
+          <div className="p-8">
+            {currentStage === 1 && (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+                {currentStageData.items.map((item, idx) => (
+                  <div key={item.id} className="flex flex-col items-center gap-3 p-4 bg-blue-50 rounded-2xl border-2 border-dashed border-blue-200">
+                    <span className="text-6xl">{item.icon}</span>
+                    <input type="number" min="1" max="4" className="w-16 p-2 text-center border-2 border-blue-300 rounded-lg font-bold" onChange={(e) => e.target.value && checkAnswer(parseInt(e.target.value), idx)} />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {currentStage === 2 && (
+              <div className="space-y-8">
+                {currentStageData.questions.map((q, idx) => (
+                  <div key={q.id} className="border-b border-blue-50 pb-6 last:border-0">
+                    <div className="flex items-center gap-3 mb-4"><button onClick={() => speak(q.text)} className="text-blue-500 hover:text-blue-700"><Volume2 size={18} /></button><p className="font-semibold">Câu {idx + 1}:</p></div>
+                    <div className="grid grid-cols-2 gap-4">
+                      {q.options.map((opt, optIdx) => (
+                        <button key={optIdx} onClick={() => checkAnswer(optIdx, idx)} className="p-4 bg-white border-2 border-blue-100 rounded-xl hover:border-blue-500 hover:bg-blue-50 flex items-center justify-center gap-3">
+                          <span className="text-3xl">{opt.icon}</span><span className="font-bold">{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(currentStage === 3 || currentStage === 4) && (
+              <div className="space-y-6">
+                {currentStageData.questions.map((q, idx) => (
+                  <div key={q.id} className="bg-blue-50 p-6 rounded-2xl border border-blue-100">
+                    <p className="font-bold mb-4 text-blue-700">{currentStage === 4 ? `Phát âm '${q.word}' khác:` : `Câu ${idx + 1}: Chọn từ khác loại.`}</p>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                      {q.options.map((opt, optIdx) => (
+                        <button key={optIdx} onClick={() => checkAnswer(optIdx, idx)} className="py-3 px-4 bg-white border-2 border-white rounded-xl shadow-sm hover:border-blue-500 font-medium">{opt}</button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {currentStage === 5 && (
+              <div className="space-y-6">
+                {currentStageData.questions.map((q, idx) => (
+                  <div key={q.id} className="p-4 border-l-4 border-blue-500 bg-blue-50/50 rounded-r-xl">
+                    <p className="font-semibold mb-3">{idx + 1}. {q.text}</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {q.options.map((opt, optIdx) => (
+                        <button key={optIdx} onClick={() => checkAnswer(optIdx, idx)} className="text-left p-3 bg-white border border-blue-100 rounded-lg hover:bg-blue-600 hover:text-white"><span className="font-bold mr-2">{String.fromCharCode(65 + optIdx)}.</span> {opt}</button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {currentStage === 6 && (
+              <div className="space-y-8">
+                <div className="bg-yellow-50 p-6 rounded-2xl border-2 border-yellow-100 text-lg leading-relaxed shadow-inner">{currentStageData.passage}</div>
+                <div className="space-y-6">
+                  {currentStageData.tasks.map((task, idx) => (
+                    <div key={task.id} className="bg-blue-50 p-5 rounded-xl border border-blue-100">
+                      <p className="font-bold text-blue-800 mb-3">{idx + 1}. {task.text}</p>
+                      {task.type === 'tf' ? (
+                        <div className="flex gap-4">{task.options.map((opt, optIdx) => <button key={optIdx} onClick={() => checkAnswer(optIdx, idx)} className={`px-8 py-2 rounded-full font-bold ${opt === 'True' ? 'bg-green-100 text-green-700 hover:bg-green-600 hover:text-white' : 'bg-red-100 text-red-700 hover:bg-red-600 hover:text-white'}`}>{opt}</button>)}</div>
+                      ) : (
+                        <div className="flex gap-2"><input type="text" className="flex-1 p-2 border-2 border-blue-200 rounded-lg" placeholder="Type here..." onKeyDown={(e) => e.key === 'Enter' && checkAnswer(e.target.value, idx)} /><button className="bg-blue-600 text-white px-4 py-2 rounded-lg" onClick={(e) => checkAnswer(e.target.previousSibling.value, idx)}>Gửi</button></div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {currentStage === 7 && (
+              <div className="space-y-6">
+                {currentStageData.questions.map((q, idx) => (
+                  <div key={q.id} className="bg-blue-50 p-6 rounded-2xl border border-blue-100">
+                    <p className="text-xs text-blue-400 font-bold mb-2">NHẤN VÀO CÁC TỪ ĐỂ SẮP XẾP:</p>
+                    <div className="flex flex-wrap gap-2 mb-4">
+                      {q.words.map((w, wIdx) => (
+                        <button key={wIdx} onClick={() => handleWordClick(idx, w)} className="bg-white px-3 py-1 rounded-lg border border-blue-200 font-medium hover:bg-blue-100 active:scale-95 transition-all">{w}</button>
+                      ))}
+                      <button onClick={() => resetSentence(idx)} className="p-1 text-red-400 hover:text-red-600"><RotateCcw size={16} /></button>
+                    </div>
+                    <div className="flex flex-col md:flex-row gap-2">
+                      <input 
+                        type="text" 
+                        className="flex-1 p-3 border-2 border-blue-200 rounded-xl focus:outline-none focus:border-blue-500 font-medium" 
+                        placeholder="..." 
+                        value={orderedSentences[idx] || ""}
+                        onChange={(e) => setOrderedSentences({...orderedSentences, [idx]: e.target.value})}
+                      />
+                      <button className="bg-blue-600 text-white px-8 py-3 rounded-xl font-bold hover:bg-blue-700" onClick={() => checkAnswer(orderedSentences[idx] || "", idx)}>KIỂM TRA</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {showFeedback && (
+            <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-blue-900/40 backdrop-blur-sm">
+              <div className={`bg-white p-8 rounded-3xl shadow-2xl max-w-sm w-full border-b-8 ${showFeedback.isCorrect ? 'border-green-500' : 'border-red-500'} animate-bounce`}>
+                <div className="flex flex-col items-center text-center">
+                  {showFeedback.isCorrect ? <CheckCircle2 className="text-green-500 w-20 h-20 mb-4" /> : <XCircle className="text-red-500 w-20 h-20 mb-4" />}
+                  <h3 className={`text-2xl font-bold mb-2 ${showFeedback.isCorrect ? 'text-green-600' : 'text-red-600'}`}>{showFeedback.isCorrect ? 'CHÍNH XÁC!' : 'SAI RỒI!'}</h3>
+                  <p className="text-blue-700 font-medium mb-6 italic">{showFeedback.message}</p>
+                  <button onClick={() => setShowFeedback(null)} className="bg-blue-600 text-white px-8 py-3 rounded-xl font-bold w-full">TIẾP TỤC</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="p-6 bg-blue-50 flex justify-end">
+            <button onClick={nextStage} className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-xl shadow-lg flex items-center gap-2 group transition-all">
+              {currentStage < 7 ? 'CHẶNG TIẾP THEO' : 'XEM KẾT QUẢ'} <ChevronRight className="group-hover:translate-x-1 transition-transform" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'result') {
+    const isWin = score >= 5;
+    return (
+      <div className="min-h-screen bg-blue-50 flex items-center justify-center p-4">
+        <div className="bg-white p-10 rounded-[3rem] shadow-2xl max-w-lg w-full text-center border-4 border-blue-200">
+          <div className="flex justify-center mb-6"><div className={`p-6 rounded-full ${isWin ? 'bg-yellow-100 text-yellow-600' : 'bg-blue-100 text-blue-600'}`}><Trophy size={60} /></div></div>
+          <h2 className="text-3xl font-bold text-blue-800 mb-2">HOÀN THÀNH!</h2>
+          <div className="grid grid-cols-2 gap-4 mb-8">
+            <div className="bg-blue-50 p-4 rounded-2xl"><p className="text-xs text-blue-400 font-bold uppercase">Điểm</p><p className="text-3xl font-black text-blue-700">{score.toFixed(2)}</p></div>
+            <div className="bg-blue-50 p-4 rounded-2xl"><p className="text-xs text-blue-400 font-bold uppercase">Xếp loại</p><p className="text-2xl font-black text-blue-700">{score >= 8 ? 'XUẤT SẮC' : score >= 5 ? 'ĐẠT' : 'CỐ GẮNG'}</p></div>
+          </div>
+          <button onClick={() => setGameState('certificate')} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-2xl shadow-xl flex items-center justify-center gap-2 mb-4"><BookOpen size={20} /> GIẤY CHỨNG NHẬN</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'certificate') {
+    return (
+      <div className="min-h-screen bg-blue-900 flex flex-col items-center justify-center p-4">
+        <div id="certificate" className="bg-white p-12 rounded-lg shadow-2xl max-w-4xl w-full border-[16px] border-double border-blue-600 relative overflow-hidden text-center">
+          <h1 className="text-5xl font-serif font-black text-blue-900 mb-2 tracking-widest">CERTIFICATE</h1>
+          <p className="text-xl font-medium text-blue-500 mb-12 italic">GIẤY CHỨNG NHẬN HOÀN THÀNH</p>
+          <p className="text-blue-600 mb-2">Trân trọng trao tặng cho:</p>
+          <h2 className="text-4xl font-bold text-blue-800 mb-2 border-b-4 border-blue-600 pb-2 px-8 uppercase inline-block">{userInfo.name}</h2>
+          <p className="text-2xl font-semibold text-blue-700 mb-8">Lớp: {userInfo.class}</p>
+          <p className="text-blue-600 max-w-2xl mx-auto mb-12">Đã vượt qua các thử thách "Truy Tìm Kho Báu Tiếng Anh" với số điểm <strong>{score.toFixed(2)}/10</strong>.</p>
+          <div className="flex justify-between w-full mt-8 px-8 items-center">
+            <div className="text-left"><p className="text-sm text-blue-400">Ngày cấp: {new Date().toLocaleDateString('vi-VN')}</p></div>
+            <div className="text-center"><Anchor className="text-blue-600 mb-1 mx-auto" /><p className="font-black text-blue-900 text-xl font-serif">Mrs Xuyen</p></div>
+          </div>
+        </div>
+        <div className="mt-8 flex gap-4"><button onClick={() => window.print()} className="bg-white text-blue-900 px-6 py-3 rounded-full font-bold shadow-xl flex items-center gap-2"><Printer size={20} /> IN</button><button onClick={() => setGameState('start')} className="bg-blue-600 text-white px-6 py-3 rounded-full font-bold shadow-xl">TRANG CHỦ</button></div>
+      </div>
+    );
+  }
+  return null;
+};
+export default App;
